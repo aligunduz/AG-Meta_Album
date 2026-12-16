@@ -29,6 +29,9 @@
   "method_config": {
     "first_order": true,
     "inner_loss": "hide_one",
+    "hide_train": "one",
+    "hide_mean": 5,
+    "hide_std": 2,
     "classifier": "rebuilt_prototypes",
     "encoder_lr": 0.01,
     "outer_lr": 0.001,

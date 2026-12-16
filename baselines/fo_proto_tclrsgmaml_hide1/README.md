@@ -21,6 +21,24 @@ After the last step the prototypes are rebuilt from **all** support images with
 the adapted encoder, and they classify the query images. The outer loss reaches
 the encoder, a, U, V and GateNet through these prototypes and the query features.
 
+## Training setting: `hide_train`
+
+Set in `config.json` under `method_config`. Validation and test always use `one`.
+
+- `"one"` (default): every support image takes its turn, as above.
+- `"normal_random"`: one number h per training task, the same for every class,
+  from 1 to shots - 1. P(h) is proportional to
+  `exp(-(h - hide_mean)^2 / (2 * hide_std^2))`. With 10 shots, mean 5 and std 2:
+
+| h | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|
+| % of tasks | 2.8 | 6.6 | 12.4 | 18.0 | 20.4 | 18.0 | 12.4 | 6.6 | 2.8 |
+
+  The prototypes use the visible images, and the loss uses only the hidden ones.
+  The hidden images are drawn again at each of the 5 steps. h = 1 runs the same
+  loss as `"one"`. The draws use their own generator (seed 98), so the training
+  tasks stay the same in both settings.
+
 ## Differences from `fo_proto_tclrsgmaml`
 
 | | fo_proto_tclrsgmaml | this baseline |
@@ -59,4 +77,5 @@ python baselines/fo_proto_tclrsgmaml_hide1/quick_check.py \
 ```
 
 Then use the notebook's training cell with
-`BASELINE = "fo_proto_tclrsgmaml_hide1"`.
+`BASELINE = "fo_proto_tclrsgmaml_hide1"`. Both `hide_train` settings share this
+folder, so add the setting to `RUN_NAME` when it is not `"one"`.
