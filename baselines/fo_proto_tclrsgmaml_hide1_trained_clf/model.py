@@ -9,7 +9,7 @@ from torch import nn
 
 from api import MetaLearner, Learner, Predictor
 from network import ResNet
-from helpers_hide1_trained_clf import adapt, query_loss
+from helpers_hide1_trained_clf import NormalRandomHide, adapt, query_loss
 from task_transport import TaskConditionedTransport
 from metrics import log_metrics
 
@@ -35,6 +35,9 @@ def validate_config(config):
     if method["inner_loss"] != "hide_one" or method["classifier"] != "trained":
         raise ValueError("This baseline only supports inner_loss=hide_one and "
                          "classifier=trained")
+    # Checkpoints saved before this setting existed were trained with "one".
+    if method.get("hide_train", "one") not in ("one", "normal_random"):
+        raise ValueError('hide_train must be "one" or "normal_random"')
     if config["lrsg"]["enabled"] is not True or config["task_conditioning"]["enabled"] is not True:
         raise ValueError("The low-rank transform and GateNet must be enabled")
     if config["test_checkpoint"] != "max-va.pth":
@@ -69,6 +72,11 @@ class MyMetaLearner(MetaLearner):
         self.weights = list(self.meta_learner.parameters())
         self.transport = TaskConditionedTransport(self.meta_learner, self.config)
         self.meta_parameters = self.weights + list(self.transport.parameters())
+        # Training only; validation and test always hide one image.
+        self.random_hide = None
+        if self.params["hide_train"] == "normal_random":
+            self.random_hide = NormalRandomHide(self.params["hide_mean"],
+                                                self.params["hide_std"], SEED)
         self.logger = logger
         self.optimizer = torch.optim.Adam(self.meta_parameters, lr=self.params["outer_lr"])
         self.best_score = -float("inf")
@@ -76,6 +84,7 @@ class MyMetaLearner(MetaLearner):
 
     def meta_fit(self, meta_train_generator, meta_valid_generator):
         exp = self.config["experiment_config"]
+        print(f"hide_train = {self.params['hide_train']} (validation and test: one)")
         buffer = [torch.zeros_like(w) for w in self.meta_parameters]
         for i, task in enumerate(meta_train_generator(exp["train_iterations"])):
             self.meta_learner.train()
@@ -83,7 +92,8 @@ class MyMetaLearner(MetaLearner):
             support, labels, _ = task.support_set
             query, targets, _ = task.query_set
             fast = adapt(self.meta_learner, self.weights, support.to(self.dev),
-                         labels.to(self.dev), self.params, task.num_ways, self.transport)
+                         labels.to(self.dev), self.params, task.num_ways, self.transport,
+                         random_hide=self.random_hide)
             out, loss = query_loss(self.meta_learner, fast, query.to(self.dev),
                                    targets.to(self.dev))
             loss.backward()

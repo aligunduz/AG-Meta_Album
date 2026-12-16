@@ -11,6 +11,12 @@ current features, where its own class average does not contain it::
 
 If a class has a single image nothing can be hidden, and the original inner
 loop runs unchanged (1-shot tasks).
+
+Training can instead hide a random number h of images from EVERY class
+(config ``hide_train = "normal_random"``): the averages use the visible images
+and the encoder's loss uses only the hidden ones. h is drawn once per task, the
+hidden images are drawn again at every step, and h = 1 runs the loss above. The
+classifier still learns from all support images.
 """
 import torch
 import torch.nn.functional as F
@@ -44,28 +50,77 @@ def hide_one_logits(features, onehot):
     return -torch.where(onehot.bool(), own, distances)
 
 
-def support_gradients(model, fast, support, labels, onehot, hide):
-    """Gradients for [encoder tensors..., W, b] at the current fast weights."""
+class NormalRandomHide:
+    """Number of hidden images per class from a normal shape over 1..shots-1.
+
+    Own CPU generator: drawing never changes the tasks or other random states.
+    """
+    def __init__(self, mean, std, seed):
+        if not std > 0:
+            raise ValueError("hide_std must be positive")
+        self.mean, self.std = float(mean), float(std)
+        self.generator = torch.Generator(device="cpu").manual_seed(seed)
+
+    def probabilities(self, shots):
+        hidden = torch.arange(1, shots, dtype=torch.float64)
+        weights = (-0.5 * ((hidden - self.mean) / self.std) ** 2).exp()
+        return weights / weights.sum()
+
+    def count(self, shots):
+        return 1 + torch.multinomial(self.probabilities(shots), 1,
+                                     generator=self.generator).item()
+
+    def mask(self, labels, hidden):
+        """Boolean mask with `hidden` random images of every class."""
+        order = torch.randperm(labels.numel(), generator=self.generator)
+        shuffled = F.one_hot(labels.cpu()[order])
+        rank = (shuffled.cumsum(0) * shuffled).sum(1)  # 1, 2, ... inside a class
+        chosen = torch.zeros(labels.numel(), dtype=torch.bool)
+        chosen[order] = rank <= hidden
+        return chosen.to(labels.device)
+
+
+def hide_many_loss(features, labels, onehot, hidden):
+    """Classify the hidden images with the averages of the visible images."""
+    weights = onehot[~hidden].to(features.dtype)
+    averages = (weights.T @ features[~hidden]) / weights.sum(0)[:, None]
+    distances = (features[hidden][:, None] - averages[None]).square().sum(-1)
+    return F.cross_entropy(-distances, labels[hidden])
+
+
+def support_gradients(model, fast, support, labels, onehot, hide, hidden=None):
+    """Gradients for [encoder tensors..., W, b] at the current fast weights.
+
+    hidden: mask of the hidden images, or None when each image takes its turn.
+    """
     if not hide:
         loss = F.cross_entropy(model.forward_weights(support, fast), labels)
         return torch.autograd.grad(loss, fast, retain_graph=True)
     encoder, (W, b) = fast[:-2], fast[-2:]
     features = model.forward_weights(support, fast, embedding=True)
-    hidden = F.cross_entropy(hide_one_logits(features, onehot), labels)
+    if hidden is None:
+        hide_loss = F.cross_entropy(hide_one_logits(features, onehot), labels)
+    else:
+        hide_loss = hide_many_loss(features, labels, onehot, hidden)
     # Detached features: the normal loss reaches W and b only. Their gradient
     # is the one the original baseline computes at the same fast weights.
     normal = F.cross_entropy(F.linear(features.detach(), W, b), labels)
-    return (torch.autograd.grad(hidden, encoder)
+    return (torch.autograd.grad(hide_loss, encoder)
             + torch.autograd.grad(normal, (W, b), retain_graph=True))
 
 
 @torch.enable_grad()
-def adapt(model, weights, support, labels, config, ways, transport):
-    """Return the adapted encoder weights followed by the trained W and b."""
+def adapt(model, weights, support, labels, config, ways, transport, random_hide=None):
+    """Return the adapted encoder weights followed by the trained W and b.
+
+    random_hide: a NormalRandomHide in training, None in validation and test.
+    """
     if transport.names != [name for name, _ in model.named_parameters()]:
         raise ValueError("Transform parameter names must match the encoder ordering")
     onehot = class_matrix(labels, ways)
-    hide = bool(onehot.sum(0).min() > 1)
+    shots = onehot.sum(0).min().item()
+    hide = shots > 1
+    hidden_count = random_hide.count(shots) if random_hide is not None and hide else 1
     features = model.forward_weights(support, weights, embedding=True)
     head = prototype_head(features, labels, ways)
     conditioning = transport.condition(features.mean(dim=0).detach())
@@ -73,7 +128,8 @@ def adapt(model, weights, support, labels, config, ways, transport):
     # both branches still reach the meta-parameters in the outer backward pass.
     fast = [w.clone() for w in weights] + list(head)
     for _ in range(config["inner_steps"]):
-        grads = support_gradients(model, fast, support, labels, onehot, hide)
+        hidden = random_hide.mask(labels, hidden_count) if hidden_count > 1 else None
+        grads = support_gradients(model, fast, support, labels, onehot, hide, hidden)
         clip = config["grad_clip"]
         if clip is not None:
             grads = [g.clamp(-clip, clip) for g in grads]

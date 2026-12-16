@@ -19,6 +19,25 @@ Classifier:  L      = CE( W f_i + b, y_i )               all images, as before
 `W, b` start as the class averages of the first features, and the trained `W, b`
 classify the query images. The averages `c` in `L_hide` use the current features.
 
+## Training setting: `hide_train`
+
+Set in `config.json` under `method_config`. Validation and test always use `one`.
+
+- `"one"` (default): every support image takes its turn, as above.
+- `"normal_random"`: one number h per training task, the same for every class,
+  from 1 to shots - 1. P(h) is proportional to
+  `exp(-(h - hide_mean)^2 / (2 * hide_std^2))`. With 10 shots, mean 5 and std 2:
+
+| h | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|
+| % of tasks | 2.8 | 6.6 | 12.4 | 18.0 | 20.4 | 18.0 | 12.4 | 6.6 | 2.8 |
+
+  The averages use the visible images, and the encoder's loss uses only the
+  hidden ones. The classifier still learns from all support images.
+  The hidden images are drawn again at each of the 5 steps. h = 1 runs the same
+  loss as `"one"`. The draws use their own generator (seed 98), so the training
+  tasks stay the same in both settings.
+
 ## Comparison
 
 | | fo_proto_tclrsgmaml | fo_proto_tclrsgmaml_hide1 | this baseline |
@@ -53,4 +72,5 @@ python baselines/fo_proto_tclrsgmaml_hide1_trained_clf/quick_check.py \
 ```
 
 Then use the notebook's training cell with
-`BASELINE = "fo_proto_tclrsgmaml_hide1_trained_clf"`.
+`BASELINE = "fo_proto_tclrsgmaml_hide1_trained_clf"`. Both `hide_train` settings
+share this folder, so add the setting to `RUN_NAME` when it is not `"one"`.
