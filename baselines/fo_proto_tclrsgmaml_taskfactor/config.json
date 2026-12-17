@@ -11,7 +11,7 @@
   },
   "validation_datasets": 3,
   "experiment_config": {
-    "train_iterations": 30000,
+    "train_iterations": 20000,
     "validation_tasks": 300,
     "validate_every": 5000
   },
