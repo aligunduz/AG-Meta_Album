@@ -129,6 +129,28 @@ cfg_path.write_text(json.dumps(cfg, indent=2))
 
 Check: `python -m unittest baselines/fo_proto_tclrsgmaml/tests/test_save_all_checkpoints.py -v`.
 
+### Validating every saved checkpoint
+
+`eval_checkpoints_validation.py` evaluates all step checkpoints of one run on
+that run's meta-validation domains only (no test task is generated):
+
+- `fixed`: the training-time validation tasks themselves (5-way 5-shot,
+  300 tasks, episode seed = data seed). Its gamma=1 accuracy is checked
+  against `index.json`.
+- `variable`: 2-20 ways, 1-20 shots, 600 tasks per domain (episode seed =
+  data seed + 10000); the first 100 per domain also form a 300-task subset.
+
+Each task is generated once and evaluated by every checkpoint with `steps0`
+(no adaptation), `gamma0` (correction off, scalar gates kept) and `gamma1`
+(trained update). Outputs: a per-task CSV, a summary CSV (raw and normalized
+accuracy, overall and by shot bin) and a JSON with the step each view selects.
+
+```bash
+python baselines/fo_proto_tclrsgmaml/eval_checkpoints_validation.py \
+    --run_dir <outputs>/fo_proto_tclrsgmaml_allckpt_final_data_seed_93 \
+    --input_data_dir /content/meta_album_final --out_dir <outputs>/checkpoint_validation
+```
+
 ## Aggregate logging
 
 The original episode logger is unchanged. Every validation interval, plus the
