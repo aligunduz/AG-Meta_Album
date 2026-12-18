@@ -86,6 +86,11 @@ class MyMetaLearner(MetaLearner):
         self.optimizer = torch.optim.Adam(self.meta_parameters, lr=self.params["outer_lr"])
         self.best_score = -float("inf")
         self.best_state = None
+        # Optional, off by default: keep a snapshot at every validation step.
+        # Snapshots consume no RNG, so training is identical with or without it.
+        self.save_all_checkpoints = bool(
+            self.config["experiment_config"].get("save_all_checkpoints", False))
+        self.step_states = {}
 
     def meta_fit(self, meta_train_generator, meta_valid_generator):
         exp = self.config["experiment_config"]
@@ -119,16 +124,17 @@ class MyMetaLearner(MetaLearner):
             self.log(task, out.detach().cpu().numpy(), loss.item())
             if (i + 1) % exp["validate_every"] == 0:
                 log_metrics(self.logger, self.transport, i + 1)
-                self.meta_valid(meta_valid_generator)
+                self.meta_valid(meta_valid_generator, step=i + 1)
         if self.transport._count:
             log_metrics(self.logger, self.transport, exp["train_iterations"])
         # Never silently label an unvalidated last snapshot as best-validation.
         if self.best_state is None:
             self.meta_valid(meta_valid_generator)
-        return MyLearner(self.model_args, self.best_state, self.config, self.best_score)
+        return MyLearner(self.model_args, self.best_state, self.config, self.best_score,
+                         step_states=self.step_states)
 
     @torch.no_grad()
-    def meta_valid(self, generator):
+    def meta_valid(self, generator, step=None):
         self.meta_learner.eval()
         self.transport.eval()
         correct = total = 0
@@ -146,16 +152,25 @@ class MyMetaLearner(MetaLearner):
         if not total:
             raise ValueError("Best-checkpoint selection requires validation episodes")
         score = correct / total
+        state = None
         if score > self.best_score:
             self.best_score = score
-            self.best_state = snapshot(self.meta_learner, self.transport)
+            state = self.best_state = snapshot(self.meta_learner, self.transport)
+        if self.save_all_checkpoints and step is not None:
+            if state is None:
+                state = snapshot(self.meta_learner, self.transport)
+            self.step_states[step] = dict(state=state, validation_accuracy=score)
 
 
 class MyLearner(Learner):
-    def __init__(self, model_args=None, state=None, config=None, best_score=None):
+    def __init__(self, model_args=None, state=None, config=None, best_score=None,
+                 step_states=None):
         super().__init__()
         self.model_args, self.state = model_args, state
         self.config, self.best_score = config, best_score
+        # {step: {"state": snapshot, "validation_accuracy": float}}; empty unless
+        # experiment_config.save_all_checkpoints is true during meta-training.
+        self.step_states = dict(step_states or {})
         if state is not None:
             self._initialize()
 
@@ -188,6 +203,33 @@ class MyLearner(Learner):
                         config=self.config, model_args=dict(self.model_args, dev="cpu"),
                         state=self.state, best_validation_accuracy=self.best_score),
                    path / "max-va.pth")
+        if self.step_states:
+            self._save_step_checkpoints(path / "checkpoints")
+
+    def _save_step_checkpoints(self, root):
+        """Write checkpoints/step_XXXXX/max-va.pth, one per validation step.
+
+        Each file has the same format as max-va.pth, so load() and the
+        evaluation scripts read it unchanged. Its best_validation_accuracy
+        field holds that step's own validation accuracy.
+        """
+        index = []
+        best_step = max(self.step_states,
+                        key=lambda s: (self.step_states[s]["validation_accuracy"], -s))
+        for step in sorted(self.step_states):
+            entry = self.step_states[step]
+            folder = root / f"step_{step:05d}"
+            folder.mkdir(parents=True, exist_ok=True)
+            torch.save(dict(format_version=1, method="fo-proto-tclrsgmaml",
+                            config=self.config, model_args=dict(self.model_args, dev="cpu"),
+                            state=entry["state"],
+                            best_validation_accuracy=entry["validation_accuracy"],
+                            step=step),
+                       folder / "max-va.pth")
+            index.append(dict(step=step, validation_accuracy=entry["validation_accuracy"],
+                              selected_as_max_va=step == best_step,
+                              path=f"step_{step:05d}/max-va.pth"))
+        (root / "index.json").write_text(json.dumps(index, indent=2), encoding="utf-8")
 
     def load(self, path_to_load, *, eval_gamma=None):
         path = Path(path_to_load)

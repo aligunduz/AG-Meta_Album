@@ -97,6 +97,38 @@ mismatches and loads all state strictly. Validation/test use the learned
 GateNet to compute fresh coefficients from each episode's support set.
 As in LRSG, checkpoints do not implement optimizer-state training resumption.
 
+### Optional: save every validation checkpoint
+
+`experiment_config.save_all_checkpoints` (default `false`; absent from
+`config.json`) keeps a snapshot at every validation step (every
+`validate_every` tasks). With it set to `true`, saving writes, beside the
+unchanged `max-va.pth`:
+
+```text
+model/checkpoints/index.json              # step, validation accuracy, which one is max-va
+model/checkpoints/step_05000/max-va.pth
+model/checkpoints/step_10000/max-va.pth
+...
+```
+
+Each file has the `max-va.pth` format (plus a `step` field;
+`best_validation_accuracy` holds that step's own validation accuracy), so
+`MyLearner.load` and the evaluation scripts read it unchanged, e.g.
+`--checkpoint .../model/checkpoints/step_15000/max-va.pth`. Snapshots use no
+RNG: training, checkpoint selection, `max-va.pth` and the test are identical
+with the flag on or off. Snapshots are kept on the CPU until the end of
+training (about 45 MB each for ResNet18). Set the flag in the cloned
+`config.json` before a run, for example:
+
+```python
+cfg_path = REPO_DIR / "baselines/fo_proto_tclrsgmaml/config.json"
+cfg = json.loads(cfg_path.read_text())
+cfg["experiment_config"]["save_all_checkpoints"] = True
+cfg_path.write_text(json.dumps(cfg, indent=2))
+```
+
+Check: `python -m unittest baselines/fo_proto_tclrsgmaml/tests/test_save_all_checkpoints.py -v`.
+
 ## Aggregate logging
 
 The original episode logger is unchanged. Every validation interval, plus the
