@@ -151,6 +151,25 @@ python baselines/fo_proto_tclrsgmaml/eval_checkpoints_validation.py \
     --input_data_dir /content/meta_album_final --out_dir <outputs>/checkpoint_validation
 ```
 
+### Encoder / transform swap
+
+`eval_component_swap.py` keeps one encoder (default: max-va) and pairs it
+with the whole transform (scalar gates, U, V, GateNet) of every saved step,
+on the same validation episodes as `eval_checkpoints_validation.py`. Settings:
+no adaptation, gamma0, each `--gammas` value (default 0.5, 1, 2; the encoder's
+own transform included, so every swap competes with a scaled original) and
+`matched` (per-task gamma giving the same first-step correction norm as the
+own transform). It also logs the first-step correction-to-gradient ratio.
+With `--reference_tasks_csv` the own transform must reproduce the earlier
+per-task results exactly.
+
+```bash
+python baselines/fo_proto_tclrsgmaml/eval_component_swap.py \
+    --run_dir <outputs>/fo_proto_tclrsgmaml_allckpt_final_data_seed_93 \
+    --input_data_dir /content/meta_album_final --out_dir <outputs>/component_swap \
+    --reference_tasks_csv <outputs>/checkpoint_validation/fo_proto_tclrsgmaml_allckpt_final_data_seed_93__ckpt_validation_tasks.csv
+```
+
 ## Aggregate logging
 
 The original episode logger is unchanged. Every validation interval, plus the
