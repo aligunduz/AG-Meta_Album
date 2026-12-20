@@ -42,7 +42,7 @@
   },
   "gap": {
     "variant": "exact",
-    "decomposition": "svd",
+    "decomposition": "gram_eigh",
     "layers": "matrices",
     "initial_scale": 1.0,
     "preconditioner_lr": 0.001,

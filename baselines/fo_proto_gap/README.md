@@ -103,14 +103,19 @@ Report these with any GAP number.
    No tuning was done here: `preconditioner_lr = outer_lr = 0.001`. This is
    the main untuned knob; consider reporting it or running one alternative
    (e.g. 1e-4) on one seed.
-7. **SVD.** `torch.linalg.svd(full_matrices=False)` in the training dtype
-   (float32 on GPU). If a GPU factorisation fails it is retried once on the
-   CPU in float64. Optional `gap.decomposition = "gram_eigh"` gets U from
-   `eigh(G G^T)` and applies `U M U^T G`, which is the same operator (tested
-   against the SVD form) and usually much faster on GPU, but it squares the
-   condition number. Its eigenvectors are flipped to descending order so
-   that `m_i` pairs with the i-th largest singular direction in both modes.
-   Default is the literal SVD.
+7. **Decomposition (default `"gram_eigh"`).** The default gets U from
+   `eigh(G G^T)` (a d x d problem, d <= 512) and applies `U M U^T G`. Because
+   `G G^T = U Sigma^2 U^T` and `U^T G = Sigma V^T`, this is the same operator
+   as Eq. (8), and a test checks it against the literal SVD form. It is used
+   because the literal SVD made training 4-5x slower on Colab (L4). Its cost
+   is that the Gram matrix squares the condition number, so directions with
+   very small singular values are less accurate; those carry almost no
+   gradient. Eigenvectors are flipped to descending order so that `m_i` pairs
+   with the i-th largest singular direction, as in the SVD. Set
+   `"decomposition": "svd"` for the literal `torch.linalg.svd(full_matrices=False)`.
+   Either runs in the training dtype (float32 on GPU); a failed GPU
+   factorisation is retried once on the CPU in float64. State in the paper
+   that GAP's U was computed by an eigendecomposition of G G^T.
 8. **Equation (9) vs Algorithm 1.** Eq. (9) writes the K-step update as one
    sum; Algorithm 1 applies it step by step with a fresh SVD at each step.
    The code follows Algorithm 1.
@@ -139,12 +144,12 @@ accuracy logging is the runner's, unchanged.
 
 ## Runtime
 
-Exact GAP runs 100 SVDs per training task (5 steps x 20 kernels, largest
-512 x 4608), plus 100 per validation/test task. Expect it to be noticeably
-slower than FO-Proto-MAML. Time a short run first (e.g. set
-`train_iterations` to 50 in a copy of the config). If it is too slow, use
-`"decomposition": "gram_eigh"` (same operator), and say so in the paper, or
-run `"variant": "approximate"` as the paper's own cheaper variant.
+Exact GAP needs U for 20 kernels at each of the 5 inner steps, for every
+training, validation and test task. The literal SVD (largest 512 x 4608)
+was 4-5x slower than FO-Proto-MAML on a Colab L4, so the default is
+`"gram_eigh"` (same operator, 512 x 512 eigendecomposition at most). If it
+is still too slow, `"variant": "approximate"` is the paper's own cheaper
+variant (Eq. 12, no decomposition); report it as Approximate GAP.
 
 ## Colab with data seed 93
 
