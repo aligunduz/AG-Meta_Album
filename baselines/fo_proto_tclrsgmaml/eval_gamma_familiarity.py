@@ -17,7 +17,10 @@ ones of the training run:
     train   training datasets,        train_config (5-way 10-shot)
     val     meta-validation datasets, valid_config (5-way 5-shot)
 
-Meta-test (any-way any-shot) is not touched here.
+With --shape any, both groups instead use the any-way any-shot shape of the gamma
+grid (2-20 ways, 1-20 shots). The shape must be the same in both groups: otherwise
+a difference could come from the shape and not from the datasets being new.
+Meta-test datasets are never loaded, whatever the shape.
 
 For every task, three possible "is this new?" signals use the support set only:
 
@@ -26,9 +29,11 @@ For every task, three possible "is this new?" signals use the support set only:
     cosine_distance  the same with cosine distance
     support_loss     support loss before adaptation, divided by log(ways)
 
-Training tasks have 10 shots and validation tasks 5, and a mean of fewer images
-is noisier. The signals therefore always use the same number of images per class
-(the smaller of the two shots); adaptation still uses the full support set.
+By default training tasks have 10 shots and validation tasks 5, and a mean of fewer
+images is noisier. The signals then use the same number of images per class in both
+groups (the smaller of the two shots); adaptation still uses the full support set.
+With --shape any, both groups follow the same shot distribution, so the signals use
+the full support set.
 
 The centers and r come from separate reference tasks of the training datasets:
 a center is the mean of the task embeddings of one dataset, and r is the median
@@ -66,6 +71,8 @@ from sklearn.metrics import roc_auc_score  # noqa: E402
 import torch  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 
+ANY_SHAPE = dict(N=None, min_N=2, max_N=20, k=None, min_k=1, max_k=20,
+                 query_images_per_class=20)
 DEFAULT_GAMMAS = "0.5,1,1.5,2,2.5,3,4"
 GROUPS = ("train", "val")
 SIGNALS = ("distance", "cosine_distance", "support_loss")
@@ -135,9 +142,22 @@ def paired_gain(rows, rng):
     return mean, float(low), float(high)
 
 
-def reading(best, auc):
+def shape_label(shape):
+    if shape["N"] is None:
+        return (f"{shape['min_N']}-{shape['max_N']} ways, "
+                f"{shape['min_k']}-{shape['max_k']} shots")
+    return f"{shape['N']}-way {shape['k']}-shot"
+
+
+def reading(best, auc, any_shape):
     """Plain-language reading. The cut-offs were fixed before seeing any result."""
-    if best["train"] > 1.5:
+    if any_shape and best["train"] > 1.5:
+        lines = ["TASK SHAPE: with any-way any-shot tasks the training datasets prefer a larger "
+                 "gamma too, so the shape explains at least part of the effect."]
+    elif any_shape and best["val"] <= 1.5:
+        lines = ["UNEXPECTED: new datasets do not prefer a larger gamma here, unlike in the gamma "
+                 "grid. Check the run before using it."]
+    elif best["train"] > 1.5:
         lines = ["UNDERTRAINED TRANSFORM: training tasks themselves prefer a larger gamma, so "
                  "novelty is not needed to explain it."]
     elif best["val"] > 1.5:
@@ -160,6 +180,9 @@ def main(argv=None):
     parser.add_argument("--input_data_dir", required=True)
     parser.add_argument("--out_csv", required=True)
     parser.add_argument("--seed", type=int, required=True, help="Training data/split seed")
+    parser.add_argument("--shape", choices=("protocol", "any"), default="protocol",
+                        help="protocol: 5-way 10-shot train, 5-way 5-shot val; "
+                             "any: any-way any-shot for both")
     parser.add_argument("--gammas", default=DEFAULT_GAMMAS, help="Must contain 1 and 2.5")
     parser.add_argument("--train_tasks", type=int, default=100, help="Tasks per training dataset")
     parser.add_argument("--val_tasks", type=int, default=600, help="Tasks per validation dataset")
@@ -192,21 +215,25 @@ def main(argv=None):
     validate_checkpoint_config(learner.config)
     check_run_config(learner.config, metadata["baseline_config"])
     saved_beta = learner.transport.beta
-    train_shape, val_shape = learner.config["train_config"], learner.config["valid_config"]
-    if (train_shape["N"], train_shape["k"], val_shape["N"], val_shape["k"]) != (5, 10, 5, 5):
-        raise ValueError("Expected 5-way 10-shot training and 5-way 5-shot validation, got "
-                         f"{train_shape} and {val_shape}")
-    signal_shots = min(train_shape["k"], val_shape["k"])
+    any_shape = args.shape == "any"
+    if any_shape:
+        train_shape = val_shape = ANY_SHAPE
+        signal_shots = ANY_SHAPE["max_k"]  # i.e. the full support set
+    else:
+        train_shape, val_shape = learner.config["train_config"], learner.config["valid_config"]
+        if (train_shape["N"], train_shape["k"], val_shape["N"], val_shape["k"]) != (5, 10, 5, 5):
+            raise ValueError("Expected 5-way 10-shot training and 5-way 5-shot validation, got "
+                             f"{train_shape} and {val_shape}")
+        signal_shots = min(train_shape["k"], val_shape["k"])
 
     infos = prepare_datasets_information(args.input_data_dir,
                                          learner.config["validation_datasets"], args.seed, False)
     check_recreated_split(infos, metadata)
     train_sets = create_datasets(infos[0], args.image_size)
     val_sets = create_datasets(infos[1], args.image_size)  # infos[2] (meta-test) is never loaded
-    print(f"Seed {args.seed}: {len(train_sets)} training datasets, "
-          f"{train_shape['N']}-way {train_shape['k']}-shot; validation {list(infos[1])}, "
-          f"{val_shape['N']}-way {val_shape['k']}-shot; gammas {[f'{g:g}' for g in gammas]}",
-          flush=True)
+    print(f"Seed {args.seed}: {len(train_sets)} training datasets, {shape_label(train_shape)}; "
+          f"validation {list(infos[1])}, {shape_label(val_shape)}; "
+          f"gammas {[f'{g:g}' for g in gammas]}", flush=True)
 
     print("Computing the training-dataset centers...", flush=True)
     names, centers, radius = build_centers(learner, train_sets, train_shape, args.seed + 20000,
@@ -303,7 +330,7 @@ def main(argv=None):
                   + f"{entry['median_support_loss']:.3f}".rjust(8)
                   + f"{best_here:g}".rjust(6) + f"{gain:+.2f}".rjust(8))
 
-    lines = reading(best, auc)
+    lines = reading(best, auc, any_shape)
     print("\nREADING")
     for line in lines:
         print(" -", line)
