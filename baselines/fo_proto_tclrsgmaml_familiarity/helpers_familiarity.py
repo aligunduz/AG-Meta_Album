@@ -28,7 +28,7 @@ def adapt(model, weights, support, labels, config, num_classes, transport, famil
           *, learn_gamma=False, fixed_gamma=None):
     """Return the adapted weights and what gamma was computed from.
 
-    learn_gamma keeps the graph from gamma to w and b (practice tasks only).
+    learn_gamma keeps the graph from gamma to w (practice tasks only).
     fixed_gamma replaces the rule by a constant (diagnostics only)."""
     if transport.names != [name for name, _ in model.named_parameters()]:
         raise ValueError("LRSG parameter names must match the encoder ordering")

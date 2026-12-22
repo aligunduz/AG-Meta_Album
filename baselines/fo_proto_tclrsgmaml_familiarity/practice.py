@@ -1,4 +1,4 @@
-"""Practice tasks: the only tasks that train w and b.
+"""Practice tasks: the only tasks that train w.
 
 Each pair holds one task from a random TRAINING dataset (familiar) and one from a
 random VALIDATION dataset (new: it never trains the encoder, U, V or GateNet). Both

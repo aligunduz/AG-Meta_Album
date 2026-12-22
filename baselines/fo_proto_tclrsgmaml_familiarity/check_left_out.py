@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 r"""Does the learned gamma rule work on a dataset it never practiced on?
 
-The checkpoint is frozen. For each validation dataset, w and b are relearned from zero
+The checkpoint is frozen. For each validation dataset, w is relearned from zero
 on practice tasks of the training datasets and the OTHER validation datasets, and
 then tested on the one left out. Meta-test datasets are never loaded. Run from the
 AG-Meta_Album repository root:
@@ -58,13 +58,12 @@ def run(learner, task, rule, **options):
 
 
 def new_rule(learner):
-    """Same centers and typical values as the checkpoint, but w = 0 and b = 0."""
+    """Same centers and typical values as the checkpoint, but w = 0."""
     rule = Familiarity(learner.familiarity.names, learner.learner.in_features,
                        learner.config["familiarity"]).to(learner.dev)
     rule.load_state_dict(learner.familiarity.state_dict())
     with torch.no_grad():
         rule.weight.zero_()
-        rule.bias.zero_()
     return rule
 
 
@@ -103,8 +102,8 @@ def relearn(learner, train_sets, val_sets, seed, steps, started):
             optimizers[name].step()
         if step % 25 == 0 or step == steps:
             print(f"relearning {step}/{steps}: " + "; ".join(
-                f"without {name} w = ({', '.join(f'{v:+.2f}' for v in rule.weight.tolist())}), "
-                f"b = {rule.bias.item():+.2f}" for name, rule in rules.items())
+                f"without {name} w = ({', '.join(f'{v:+.2f}' for v in rule.weight.tolist())})"
+                for name, rule in rules.items())
                 + f"; {time.perf_counter() - started:.0f}s", flush=True)
     return rules
 
@@ -169,7 +168,7 @@ def main(argv=None):
     parser.add_argument("--input_data_dir", required=True)
     parser.add_argument("--out_csv", required=True)
     parser.add_argument("--seed", type=int, required=True, help="Training data/split seed")
-    parser.add_argument("--steps", type=int, default=300, help="Updates of w and b")
+    parser.add_argument("--steps", type=int, default=300, help="Updates of w")
     parser.add_argument("--val_tasks", type=int, default=300, help="Per validation dataset")
     parser.add_argument("--train_tasks", type=int, default=25, help="Per training dataset")
     parser.add_argument("--image_size", type=int, default=128)

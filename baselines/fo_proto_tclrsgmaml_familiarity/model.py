@@ -1,7 +1,7 @@
 """FO-Proto-TCLRSGMAML with a learned familiarity rule for gamma.
 
 Ordinary tasks train the encoder, U, V, the gates and GateNet exactly as in
-fo_proto_tclrsgmaml. Practice pairs train only the four numbers of the gamma rule.
+fo_proto_tclrsgmaml. Practice pairs train only the three numbers of the gamma rule.
 The same rule is used in training, validation and test.
 """
 import copy
@@ -97,7 +97,7 @@ class MyMetaLearner(MetaLearner):
         self.best_state = None
         self.history = []
 
-    # ---- ordinary tasks: everything except w and b ----
+    # ---- ordinary tasks: everything except w ----
 
     def meta_fit(self, meta_train_generator, meta_valid_generator):
         train_sets = datasets_of(meta_train_generator)
@@ -161,11 +161,11 @@ class MyMetaLearner(MetaLearner):
         return MyLearner(self.model_args, self.best_state, self.config, self.best_score,
                          self.history)
 
-    # ---- practice pairs: only w and b ----
+    # ---- practice pairs: only w ----
 
     def practice_step(self):
         """One familiar and one new task. Loss / log(ways), so 2-way and 20-way tasks
-        count alike. The gradient reaches w and b only; nothing else is updated."""
+        count alike. The gradient reaches w only; nothing else is updated."""
         self.transport.eval()  # keep practice tasks out of the transport statistics
         parameters = list(self.familiarity.parameters())
         total = [torch.zeros_like(p) for p in parameters]
@@ -202,13 +202,16 @@ class MyMetaLearner(MetaLearner):
             values = self.report[group]
             record[f"gamma_{group}"] = float(np.median(values)) if values else None
         record["practice_skipped"] = self.report["skipped"]
+        familiar, new = record["gamma_familiar"], record["gamma_new"]
+        record["new_over_familiar"] = new / familiar if new and familiar else None
         self.history.append(record)
         show = lambda v: "-" if v is None else f"{v:.2f}"
         print(f"[gamma rule] task {iteration}: median gamma on training tasks "
               f"{show(record['gamma_training'])}, practice familiar "
               f"{show(record['gamma_familiar'])}, practice new {show(record['gamma_new'])}; "
+              f"NEW / FAMILIAR = {show(record['new_over_familiar'])}; "
               f"w = ({record['w_distance']:+.2f}, {record['w_cosine_distance']:+.2f}, "
-              f"{record['w_support_loss']:+.2f}), b = {record['b']:+.2f}", flush=True)
+              f"{record['w_support_loss']:+.2f})", flush=True)
         if getattr(self.logger, "logs_dir", None) is not None:
             with (Path(self.logger.logs_dir) / "gamma_rule.jsonl").open("a") as handle:
                 handle.write(json.dumps(record) + "\n")
